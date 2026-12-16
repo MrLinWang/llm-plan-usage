@@ -482,3 +482,217 @@ for (const mode of ['compact', 'ultra']) {
 def test_sub2api_two_accounts_normal_pages_remaining_windows() -> None:
     """Two Sub2API accounts in normal density page through their weekly/monthly rows."""
     _run_dashboard_script(_SUB2API_TWO_ACCOUNTS)
+
+
+_BARS_DENSITY = r"""
+const windows = ['5小时', '每周', '每月'].map(label => windowEntry(label, '%'));
+const kimi = platform(windows.slice(0, 2), {name: 'kimi', display_name: 'Kimi Code'});
+function barOnlyRows(body) { return body.querySelectorAll('.bar-only-row'); }
+{
+  // One account with two bars: each window collapses to a single label + bar + percent row.
+  reset();
+  const card = platformCard(kimi, 'bars', 'kimi');
+  const body = card.querySelector('tbody');
+  assert.ok(card.classList.contains('bars-only'));
+  assert.deepEqual(entryLabels(body), ['5小时', '每周']);
+  assert.equal(barOnlyRows(body).length, 2);
+  assert.equal(body.querySelectorAll('.bar-row').length, 0);
+  assert.equal(body.querySelectorAll('.usage-cell').length, 0);
+  const cells = barOnlyRows(body)[0].children;
+  assert.equal(cells.length, 2);
+  assert.equal(cells[1].colSpan, 5);
+  assert.equal(cells[1].querySelector('.bar-label').textContent, '10%');
+  assert.equal(cells[1].title, '已用 10% / 100%；剩余 90%');
+  assert.equal(pagerOf(card), null, 'nothing is hidden');
+  assert.equal(card.querySelector('.entry-toggle'), null);
+}
+{
+  reset();
+  const monthly = windowEntry('每月', '$', {
+    used: 29, limit: 60, remaining: 31, percent: 48.3, reset_at: '2027-01-01T00:00:00Z'
+  });
+  const ollama = platform([monthly], {name: 'ollama', display_name: 'Ollama Cloud'});
+  renderPlatformsAtMode([kimi, ollama], 'bars');
+  assert.ok(platformsEl.children[0].classList.contains('bars-only'));
+  const card = platformsEl.children[1];
+  assert.ok(card.classList.contains('single-bar'));
+  assert.equal(card.querySelector('.entry-label').textContent, '每月');
+  assert.equal(card.querySelector('.usage-cell').querySelector('.compact-value').textContent,
+               '$29/$60');
+  assert.deepEqual(remainders(card), ['$31']);
+  assert.equal(card.querySelector('.cd').dataset.reset, monthly.reset_at);
+  assert.equal(card.querySelector('.bar-label').textContent, '48%');
+  assert.equal(card.querySelector('.entry-toggle'), null);
+  assert.equal(pagerOf(card), null);
+  for (const mode of ['normal', 'compact', 'ultra']) {
+    assert.ok(!platformCard(ollama, mode, 'ollama').classList.contains('single-bar'));
+  }
+  const zero = platform([windowEntry('5小时', '%', {percent: 0})]);
+  assert.ok(platformCard(zero, 'bars', 'zero').classList.contains('single-bar'));
+}
+{
+  // Three windows keep the compact selection and page hidden windows as bar rows too.
+  reset();
+  const card = platformCard(platform(windows), 'bars', 'volc');
+  const body = card.querySelector('tbody');
+  assert.deepEqual(walk(card, 2), [
+    ['1–2/3', ['5小时', '每周']], ['3/3', ['每月']]
+  ]);
+  assert.equal(pagerOf(card).textContent, '1–2/3');
+  assert.equal(body.querySelectorAll('.bar-row').length, 0);
+  const toggle = card.querySelector('.entry-toggle');
+  assert.equal(toggle.textContent, '+1');
+  toggle.click();
+  const grid = card.querySelector('.expanded-entry-grid');
+  assert.deepEqual(entryLabels(grid.querySelector('tbody')), ['5小时', '每周', '每月']);
+  assert.equal(barOnlyRows(grid).length, 3);
+  assert.equal(grid.querySelectorAll('.bar-row').length, 0);
+  assert.equal(grid.querySelectorAll('.usage-cell').length, 0);
+  assert.ok(pagerOf(card).hidden);
+  toggle.click();
+  assert.equal(card.querySelector('.expanded-entry-grid'), null);
+  assert.equal(barOnlyRows(body).length, 2);
+  assert.ok(!pagerOf(card).hidden);
+}
+{
+  // Rows without a percent show their value where the bar would be.
+  reset();
+  const wallet = windowEntry('余额用量', '$', {used: 0, limit: null, remaining: 42,
+                                              percent: null});
+  const mixed = platform([windowEntry('5小时', 'credits'), windowEntry('每周', 'credits'),
+                          wallet], {name: 'opendesign', display_name: 'OpenDesign'});
+  const card = platformCard(mixed, 'bars', 'mixed');
+  pagerOf(card).click();
+  const cell = barOnlyRows(card.querySelector('tbody'))[0].children[1];
+  assert.equal(cell.textContent, '$42');
+  assert.ok(cell.classList.contains('bar-only-value'));
+  assert.equal(cell.title, '剩余 $42');
+  card.querySelector('.entry-toggle').click();
+  const grid = card.querySelector('.expanded-entry-grid');
+  assert.equal(grid.querySelectorAll('.bar-track').length, 2);
+  assert.equal(grid.querySelector('.bar-only-value').textContent, '$42');
+}
+{
+  const cases = [
+    platform([windowEntry('每月', '$', {percent: null, limit: null})]),
+    platform([windowEntry('每日', '$', {percent: undefined})]),
+    fixture('kimi'),
+    platform(windows, {error: '网络错误'}),
+  ];
+  for (const item of cases) {
+    reset();
+    const ultra = platformCard(item, 'ultra', 'same');
+    reset();
+    const bars = platformCard(item, 'bars', 'same');
+    assert.ok(!bars.classList.contains('bars-only'));
+    assert.ok(!bars.classList.contains('single-bar'));
+    assert.equal(bars.textContent, ultra.textContent);
+    assert.equal(bars.querySelectorAll('.bar-only-row').length, 0);
+  }
+}
+{
+  // The fit trial only reaches bars after ultra overflows; bars reuse the ultra CSS.
+  vm.runInThisContext(html.slice(html.indexOf('function renderPlatforms('),
+                                html.indexOf('// ---- 刷新循环')));
+  const original = renderPlatformsAtMode;
+  const tried = [];
+  global.renderPlatformsAtMode = (platforms, mode) => {
+    tried.push(mode);
+    original(platforms, mode);
+  };
+  global.pageFitsViewport = () => tried.length === 3;
+  renderPlatforms([kimi]);
+  assert.deepEqual(tried, ['normal', 'compact', 'ultra']);
+  assert.equal(platformsEl.querySelector('.bars-only'), null);
+  platformsEl.querySelector('.entry-toggle').click();
+  tried.length = 0;
+  global.pageFitsViewport = () => false;
+  renderPlatforms([kimi]);
+  assert.deepEqual(tried, ['normal', 'compact', 'ultra', 'bars']);
+  assert.equal(document.documentElement.dataset.density, 'ultra');
+  const expanded = platformsEl.querySelector('.bars-only');
+  assert.ok(expanded.classList.contains('is-expanded'));
+  assert.equal(barOnlyRows(expanded.querySelector('.expanded-entry-grid')).length, 2);
+  assert.equal(expanded.querySelector('.entry-toggle').textContent, '收起');
+  renderPlatformsAtMode([kimi], 'ultra');
+  const fullGrid = platformsEl.querySelector('.expanded-entry-grid');
+  assert.equal(fullGrid.querySelectorAll('.usage-cell').length, 2);
+  assert.equal(barOnlyRows(fullGrid).length, 0);
+  renderPlatformsAtMode([kimi], 'bars');
+  platformsEl.querySelector('.entry-toggle').click();
+  renderPlatforms([kimi]);
+  assert.equal(platformsEl.querySelector('.entry-toggle'), null);
+  assert.equal(barOnlyRows(platformsEl).length, 2);
+  global.renderPlatformsAtMode = original;
+}
+"""
+
+
+def test_bars_density_collapses_single_account_windows_to_bar_rows() -> None:
+    """Past ultra, one bar keeps its values and multiple bars use one row per window."""
+    _run_dashboard_script(_BARS_DENSITY)
+
+
+_GATEWAY_BARS = r"""
+function checkGatewayRows(root, accounts, percents) {
+  const rows = root.querySelectorAll('.bar-only-row');
+  assert.equal(rows.length, accounts.length + 1);
+  assert.equal(root.querySelectorAll('tr').length, rows.length);
+  assert.deepEqual(rows.map(row => row.children[0].textContent), [...accounts, '合计']);
+  assert.deepEqual(rows.map(row => row.querySelector('.bar-label').textContent),
+                   [...percents, '3%']);
+  for (const row of rows) {
+    assert.equal(row.children.length, 3);
+    assert.equal(row.children[1].textContent, '每日');
+    assert.equal(row.children[2].colSpan, 4);
+  }
+  assert.deepEqual(root.querySelectorAll('.summary-row'), [rows.at(-1)]);
+  assert.equal(rows.at(-1).children[2].title, '已用 $15 / $500；剩余 $485');
+}
+for (const name of ['sub2api', 'sub2api#2', 'llm-gateway#2']) {
+  reset();
+  const gateway = fixture(name);
+  gateway.entries[0].key_breakdown = [{name: '主'}, {name: '备用'}];
+  const card = platformCard(gateway, 'bars', name);
+  const body = card.querySelector('tbody');
+  const toggle = card.querySelector('.entry-toggle');
+  const timer = [...activeTimers.values()][0];
+  assert.ok(card.classList.contains('bars-only'));
+  checkGatewayRows(body, ['账户1'], ['1%']);
+  assert.ok(body.querySelector('.breakdown-hint'));
+  assert.equal(body.querySelectorAll('.rotating-slot').length, 1);
+  assert.equal(toggle.textContent, '+4');
+  timer.callback();
+  checkGatewayRows(body, ['账户2'], ['2%']);
+  pagerOf(card).click();
+  checkGatewayRows(body, ['账户3'], ['3%']);
+  toggle.click();
+  const grid = card.querySelector('.expanded-entry-grid');
+  assert.equal(grid.children.length, 2);
+  assert.equal(grid.children[0].querySelectorAll('tr').length, 3);
+  assert.equal(grid.children[1].querySelectorAll('tr').length, 3);
+  checkGatewayRows(grid, ['账户1', '账户2', '账户3', '账户4', '账户5'],
+                   ['1%', '2%', '3%', '4%', '5%']);
+  assert.ok(grid.querySelector('.breakdown-hint'));
+  timer.callback();
+  toggle.click();
+  checkGatewayRows(body, ['账户3'], ['3%']);
+}
+{
+  reset();
+  const gateway = fixture('sub2api');
+  gateway.entries = shortestWindowEntries(gateway.entries).slice(0, 3);
+  Object.assign(gateway.entries[0], {limit: null, remaining: null, percent: null});
+  expandedPlatformKeys.add('gateway');
+  const card = platformCard(gateway, 'bars', 'gateway');
+  const grid = card.querySelector('.expanded-entry-grid');
+  assert.deepEqual(grid.querySelectorAll('.bar-only-value').map(cell => cell.textContent),
+                   ['$1', '$6']);
+  assert.equal(grid.querySelectorAll('.bar-track').length, 2);
+}
+"""
+
+
+def test_bars_density_keeps_gateway_accounts_and_total_on_one_row_each() -> None:
+    """Past ultra, each Sub2API account and the all-account total use one bar row."""
+    _run_dashboard_script(_GATEWAY_BARS)

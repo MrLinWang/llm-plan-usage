@@ -35,9 +35,10 @@ from llm_usage.models import (
     PlatformResult,
     UsageEntry,
 )
+from llm_usage.providers.base import HTTP_TIMEOUT
 
 DEFAULT_BASE_URL = "https://api.cline.bot/api"
-TIMEOUT = 10.0
+TIMEOUT = HTTP_TIMEOUT
 
 # Documented ClinePass windows:
 # docs.cline.bot/getting-started/clinepass#usage

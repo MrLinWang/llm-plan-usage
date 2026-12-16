@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from typing import Any, Protocol, runtime_checkable
 
+import httpx
+
 from llm_usage.models import PlatformResult
+
+HTTP_TIMEOUT = httpx.Timeout(10.0, connect=5.0)
 
 
 @runtime_checkable

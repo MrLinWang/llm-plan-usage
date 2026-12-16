@@ -13,6 +13,7 @@ All live providers are exercised with ``httpx.MockTransport`` (no network):
 from __future__ import annotations
 
 import json
+import threading
 from typing import Any
 
 import httpx
@@ -1228,6 +1229,28 @@ class TestGatewayHttp:
         assert result.entries[0].limit == 10.0
         assert sorted(seen_auth) == ["Bearer key-a", "Bearer key-b"]
 
+    def test_groups_are_requested_concurrently_in_config_order(self) -> None:
+        """分组并发请求(串行时第一个请求会卡在栅栏上超时),结果仍按配置顺序。"""
+        barrier = threading.Barrier(3, timeout=5)
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            barrier.wait()
+            cost = req.headers["Authorization"].removeprefix("Bearer key-")
+            return httpx.Response(200, json={"usage": {"today": {"actual_cost": cost}}})
+
+        provider = Sub2ApiProvider(client=_mock_client(handler))
+        result = provider.fetch({
+            "base_url": "http://sub2api.test",
+            "groups": [
+                {"name": name, "api_keys": [f"key-{cost}"]}
+                for name, cost in (("组C", 3), ("组A", 1), ("组B", 2))
+            ],
+        })
+        assert result.ok
+        assert [(e.plan, e.used) for e in result.entries] == [
+            ("组C", 3.0), ("组A", 1.0), ("组B", 2.0),
+        ]
+
     def test_groups_partial_failure_keeps_successful_sum_with_warning(self) -> None:
         def handler(req: httpx.Request) -> httpx.Response:
             if req.headers["Authorization"] == "Bearer bad":
@@ -2153,6 +2176,37 @@ class TestFetchAllRetry:
         provider = _FlakyProvider(failures=99, error="网络错误")
         _fetch_with(monkeypatch, provider)
         assert _no_retry_sleep == [0.5, 1.0, 2.0]
+
+    def test_retry_stops_at_time_budget(
+        self, monkeypatch: pytest.MonkeyPatch, _no_retry_sleep: list[float],
+    ) -> None:
+        """每次失败耗时 9s:第 3 次重试会超出 20s 总时长,只发 3 次请求。"""
+        from llm_usage.providers import RETRY_TIME_BUDGET
+
+        elapsed = [0.0]
+        provider = _FlakyProvider(failures=99, error="网络错误")
+        original = provider.fetch
+
+        def slow_fetch(cfg: dict) -> PlatformResult:
+            elapsed[0] += 9.0
+            return original(cfg)
+
+        provider.fetch = slow_fetch  # type: ignore[method-assign]
+        monkeypatch.setattr(
+            "llm_usage.providers._clock", lambda: elapsed[0] + sum(_no_retry_sleep)
+        )
+        results = _fetch_with(monkeypatch, provider)
+        assert RETRY_TIME_BUDGET == 20.0
+        assert provider.calls == 3
+        assert _no_retry_sleep == [0.5, 1.0]
+        assert results[0].error == "网络错误"
+
+    def test_shared_http_timeout_caps_connect_wait(self) -> None:
+        from llm_usage.providers import base, kimi, ollama, sub2api
+
+        assert base.HTTP_TIMEOUT.connect == 5.0
+        assert base.HTTP_TIMEOUT.read == 10.0
+        assert kimi.TIMEOUT is ollama.TIMEOUT is sub2api.TIMEOUT is base.HTTP_TIMEOUT
 
     def test_retry_is_per_credential_task(
         self, monkeypatch: pytest.MonkeyPatch,

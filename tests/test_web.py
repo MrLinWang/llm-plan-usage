@@ -125,11 +125,14 @@ class TestWeb:
     def test_cache_expires(
         self, monkeypatch: pytest.MonkeyPatch, tmp_db_path: Path
     ) -> None:
+        """过期的活跃缓存先返回旧结果,由后台刷新重新拉取。"""
         calls = _patch_fetch(monkeypatch)
         cache = UsageCache({}, 5)
         cache.get()
         cache._fetched_at -= 10  # 让缓存过期(超过 interval=5)
         cache.get()
+        assert calls[0] == 1
+        assert cache.refresh_if_due()
         assert calls[0] == 2
 
     def test_create_app_clamps_interval(
@@ -195,6 +198,14 @@ class TestWeb:
         assert client.get("/api/usage").json()["interval"] == 120.0
         assert client.post("/api/interval", json={"interval": 1}).json() == {"interval": 5.0}
         assert client.post("/api/interval", json={"interval": 99999}).json() == {"interval": 3600.0}
+
+    def test_interval_requires_admin(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_db_path: Path
+    ) -> None:
+        """服务端刷新间隔只有管理员能改;普通用户只在浏览器里调整网页刷新间隔。"""
+        client, _ = _auth_client(monkeypatch, tmp_db_path, username="alice", admin=False)
+        assert client.post("/api/interval", json={"interval": 120}).status_code == 403
+        assert client.get("/api/usage").json()["interval"] == 60.0
 
     def test_interval_invalid_body(
         self, monkeypatch: pytest.MonkeyPatch, tmp_db_path: Path
@@ -2770,16 +2781,19 @@ class TestCacheClockOrigin:
         assert calls[0] == 2
 
     def test_ttl_boundary_right_after_boot(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """开机 30s、interval 60s:59.9s 内命中缓存,满 60s 重新拉取。"""
+        """开机 30s、interval 60s:59.9s 内不刷新,满 60s 由后台刷新重新拉取。"""
         calls = _patch_fetch(monkeypatch)
         clock = _patch_clock(monkeypatch, 30.0)
         cache = UsageCache({}, 60)
         cache.get()
         clock.now = 30.0 + 59.9
         cache.get()
+        assert not cache.refresh_if_due()
         assert calls[0] == 1
         clock.now = 30.0 + 60
         cache.get()
+        assert calls[0] == 1
+        assert cache.refresh_if_due()
         assert calls[0] == 2
 
     def test_refresh_endpoint_refetches_right_after_boot(
@@ -2815,7 +2829,7 @@ class TestCacheClockOrigin:
         monkeypatch.setattr("llm_usage.web.fetch_all", fake)
         cache = UsageCache({}, 60)
         lock = _ObservedLock()
-        cache._lock = lock
+        cache._fetch_lock = lock
         first: list = []
         refreshed: list = []
 
@@ -2827,7 +2841,7 @@ class TestCacheClockOrigin:
         refresher = threading.Thread(target=refresh, daemon=True)
         try:
             inflight.start()
-            assert started.wait(5)  # 第一次拉取进行中,持有缓存锁
+            assert started.wait(5)  # 第一次拉取进行中,持有拉取锁
             refresher.start()
             assert lock.contended.wait(5)  # invalidate() 确实在等这把锁
         finally:
@@ -2841,8 +2855,131 @@ class TestCacheClockOrigin:
         assert calls[0] == 2
 
 
+class TestBackgroundRefresh:
+    """活跃缓存过期后请求不等待拉取,由后台线程刷新;闲置缓存不在后台拉取。"""
+
+    def test_active_cache_does_not_wait_for_background_refresh(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        started = threading.Event()
+        release = threading.Event()
+        calls = [0]
+
+        def fake(_cfg):
+            calls[0] += 1
+            n = calls[0]
+            if n == 2:
+                started.set()
+                assert release.wait(5)
+            return [PlatformResult(f"fetch{n}", f"fetch{n}")]
+
+        monkeypatch.setattr("llm_usage.web.fetch_all", fake)
+        clock = _patch_clock(monkeypatch, 1000.0)
+        cache = UsageCache({}, 60)
+        cache.get()
+        clock.now += 60
+        assert cache.claim_refresh()
+        assert not cache.claim_refresh(), "同一缓存同时只有一个后台刷新"
+        refresher = threading.Thread(target=cache.run_refresh, daemon=True)
+        reads: list = []
+        reader = threading.Thread(target=lambda: reads.append(cache.get()), daemon=True)
+        try:
+            refresher.start()
+            assert started.wait(5)
+            reader.start()
+            reader.join(1)
+            assert not reader.is_alive(), "请求被后台刷新阻塞"
+        finally:
+            release.set()
+            refresher.join(5)
+            reader.join(5)
+        assert reads[0][0][0].platform == "fetch1"
+        assert cache.get()[0][0].platform == "fetch2"
+        assert calls[0] == 2
+
+    def test_idle_stale_cache_fetches_synchronously(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from llm_usage.web import ACTIVE_WINDOW
+
+        calls = _patch_fetch(monkeypatch)
+        clock = _patch_clock(monkeypatch, 1000.0)
+        cache = UsageCache({}, 60)
+        cache.get()
+        clock.now += ACTIVE_WINDOW
+        assert not cache.refresh_if_due(), "闲置缓存不在后台拉取"
+        assert calls[0] == 1
+        cache.get()
+        assert calls[0] == 2
+
+    def test_pool_refreshes_only_active_stale_caches(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fetched: list[str] = []
+
+        def fake(cfg):
+            fetched.append(cfg["name"])
+            return []
+
+        monkeypatch.setattr("llm_usage.web.fetch_all", fake)
+        clock = _patch_clock(monkeypatch, 1000.0)
+        pool = UserCaches(60)
+        pool.get({"name": "idle"})
+        clock.now += 61
+        pool.get({"name": "active"})
+        pool.get({"name": "active"})
+        clock.now += 61
+        pool.get({"name": "active"})
+        clock.now += 540
+        threads = pool.refresh_due()
+        for thread in threads:
+            thread.join(5)
+        assert len(threads) == 1
+        assert fetched == ["idle", "active", "active"]
+        assert pool.refresh_due() == []
+
+    def test_scheduler_refreshes_in_background(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        refreshed = threading.Event()
+        calls = [0]
+
+        def fake(_cfg):
+            calls[0] += 1
+            if calls[0] == 2:
+                refreshed.set()
+            return []
+
+        monkeypatch.setattr("llm_usage.web.fetch_all", fake)
+        monkeypatch.setattr("llm_usage.web.REFRESH_TICK", 0.01)
+        clock = _patch_clock(monkeypatch, 1000.0)
+        pool = UserCaches(60)
+        pool.get({})
+        clock.now += 60
+        pool.start()
+        pool.start()
+        try:
+            assert refreshed.wait(5)
+        finally:
+            pool.stop()
+        assert pool._scheduler is None
+
+    def test_app_lifespan_runs_scheduler(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_db_path: Path
+    ) -> None:
+        _patch_fetch(monkeypatch)
+        app = create_app({"platforms": {}})
+        pool = app.state.usage_cache
+        assert pool._scheduler is None
+        with TestClient(app):
+            thread, _stopped = pool._scheduler
+            assert thread.is_alive()
+        assert pool._scheduler is None
+        assert not thread.is_alive()
+
+
 class _InflightSlowFetch:
-    """场景:``slow`` 配置的拉取卡在上游(持有它的缓存锁),``fast`` 配置已缓存。"""
+    """场景:``slow`` 配置的拉取卡在上游(持有它的拉取锁),``fast`` 配置已缓存。"""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.release = threading.Event()
@@ -2862,7 +2999,7 @@ class _InflightSlowFetch:
         self.pool.get(self.slow)
         self.pool.get(self.fast)
         self.lock = _ObservedLock()
-        self.pool._caches[self.pool._key(self.slow)]._lock = self.lock
+        self.pool._caches[self.pool._key(self.slow)]._fetch_lock = self.lock
         block.set()
         self.pool.invalidate_for(self.slow)  # 下一次 get(slow) 真正去拉取
         self.inflight = threading.Thread(target=self.pool.get, args=(self.slow,), daemon=True)
@@ -2870,12 +3007,12 @@ class _InflightSlowFetch:
         assert started.wait(5)
 
     def assert_other_config_not_blocked(self, blocking_call) -> None:
-        """blocking_call 卡在 slow 的缓存锁上时,fast 的 get() 必须照常返回。"""
+        """blocking_call 卡在 slow 的拉取锁上时,fast 的 get() 必须照常返回。"""
         waiter = threading.Thread(target=blocking_call, daemon=True)
         reader = threading.Thread(target=self.pool.get, args=(self.fast,), daemon=True)
         try:
             waiter.start()
-            assert self.lock.contended.wait(5)  # blocking_call 正在等 slow 的缓存锁
+            assert self.lock.contended.wait(5)  # blocking_call 正在等 slow 的拉取锁
             reader.start()
             reader.join(1)
             assert not reader.is_alive(), "其他配置的 get() 被池锁阻塞"
@@ -2890,7 +3027,7 @@ class _InflightSlowFetch:
 class TestUserCachesLocking:
     """池锁内只做查找/快照:某个配置的慢拉取不会经由刷新或改间隔阻塞其他配置。"""
 
-    @pytest.mark.parametrize("operation", ["invalidate_for", "invalidate_all", "set_interval"])
+    @pytest.mark.parametrize("operation", ["invalidate_for", "invalidate_all"])
     def test_slow_fetch_does_not_block_other_configs(
         self, monkeypatch: pytest.MonkeyPatch, operation: str
     ) -> None:
@@ -2899,9 +3036,22 @@ class TestUserCachesLocking:
         blocking_calls = {
             "invalidate_for": lambda: pool.invalidate_for(scenario.slow),
             "invalidate_all": pool.invalidate_all,
-            "set_interval": lambda: pool.set_interval(120),
         }
         scenario.assert_other_config_not_blocked(blocking_calls[operation])
+
+    def test_set_interval_does_not_wait_for_inflight_fetch(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        scenario = _InflightSlowFetch(monkeypatch)
+        setter = threading.Thread(target=scenario.pool.set_interval, args=(120,), daemon=True)
+        try:
+            setter.start()
+            setter.join(1)
+            assert not setter.is_alive(), "改间隔被在途拉取阻塞"
+        finally:
+            scenario.release.set()
+            scenario.inflight.join(5)
+        assert scenario.pool.interval == 120.0
 
     def test_set_interval_applies_to_existing_and_new_caches(
         self, monkeypatch: pytest.MonkeyPatch

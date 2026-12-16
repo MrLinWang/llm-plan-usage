@@ -13,6 +13,7 @@ import logging
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor
+from time import monotonic as _clock
 from time import sleep as _sleep
 from typing import Any
 
@@ -36,10 +37,12 @@ logger = logging.getLogger(__name__)
 # 自动重试:仅瞬时故障(网络/超时、HTTP 408/429/5xx、解析失败、内部异常)。
 # 次数由 config.toml 顶层 max_retries 配置(默认 3,0 = 关闭)。
 # 语义 = 首次失败后的**额外**尝试次数:3 → 最多 4 次请求、3 次退避等待。
+# 每个任务从首次请求起最多重试 RETRY_TIME_BUDGET 秒:退避结束会超出预算时不再重试。
 DEFAULT_MAX_RETRIES = 3
 MAX_RETRIES_CAP = 10
 RETRY_BACKOFF_BASE = 0.5
 RETRY_BACKOFF_CAP = 5.0
+RETRY_TIME_BUDGET = 20.0
 
 # 瞬时错误文案标记:provider 层的中文脱敏文案,以及火山 OpenAPI 的瞬时错误码
 # (provider 直接回显 ResponseMetadata.Error.Code)。
@@ -56,8 +59,8 @@ _RETRYABLE_MARKERS = (
 # HTTP 状态码出现在文案里时(如「请求失败(HTTP 503)」「HTTP 500」)单独判定。
 _HTTP_STATUS_RE = re.compile(r"HTTP\s+(\d{3})")
 
-# 退避等待使用模块级别名 _sleep(见文件头部 import;不是全局 time.sleep),
-# 便于测试注入,避免污染其他模块的 time 行为。
+# 退避等待与重试计时使用模块级别名 _sleep/_clock(见文件头部 import;不是全局
+# time.sleep/time.monotonic),便于测试注入,避免污染其他模块的 time 行为。
 
 
 # Registry: platform key -> provider instance.
@@ -271,11 +274,13 @@ def fetch_all(
     Each provider runs in its own thread.  Any exception is caught and turned
     into a ``PlatformResult`` with an ``error`` so partial results still render.
     Transient failures are retried per task (platform × credential) up to the
-    top-level ``max_retries`` budget with exponential backoff; permanent
-    failures surface immediately.  Platforms configured with a ``credentials``
-    list fan out into one independent fetch per credential (each = one billing
-    plan); results are merged back into a single ``PlatformResult`` per platform
-    with every entry tagged by its plan name.  Instance sections (``<base>#N``)
+    top-level ``max_retries`` budget with exponential backoff, and no retry
+    starts once it would end ``RETRY_TIME_BUDGET`` seconds after the first
+    attempt; permanent failures surface immediately.  Platforms configured
+    with a ``credentials`` list fan out into one independent fetch per
+    credential (each = one billing plan); results are merged back into a
+    single ``PlatformResult`` per platform with every entry tagged by its
+    plan name.  Instance sections (``<base>#N``)
     dispatch to their base provider and keep the instance key as
     ``PlatformResult.platform``; results sort by base type so each instance
     renders right after it.
@@ -303,6 +308,7 @@ def fetch_all(
 
     def _run(p: Provider, cfg: dict[str, Any]) -> PlatformResult:
         attempt = 0
+        started = _clock()
         while True:
             try:
                 res = p.fetch(cfg)
@@ -319,11 +325,18 @@ def fetch_all(
             # 成功/永久失败/重试预算用尽 → 直接返回;只有瞬时故障继续重试
             if res.ok or attempt >= retries or not is_retryable(res.error):
                 return res
+            backoff = _retry_backoff(attempt)
+            if _clock() - started + backoff >= RETRY_TIME_BUDGET:
+                logger.warning(
+                    "provider %s fetch failed (%s); retry time budget %.0fs exhausted",
+                    cfg.get("_platform_key"), res.error, RETRY_TIME_BUDGET,
+                )
+                return res
             logger.warning(
                 "provider %s fetch failed (%s); retry %d/%d",
                 cfg.get("_platform_key"), res.error, attempt + 1, retries,
             )
-            _sleep(_retry_backoff(attempt))
+            _sleep(backoff)
             attempt += 1
 
     # 提交顺序 = 配置顺序(platform_order 之前);合并时按提交顺序累积,

@@ -45,9 +45,10 @@ from llm_usage.models import (
     UsageEntry,
     compute_remaining,
 )
+from llm_usage.providers.base import HTTP_TIMEOUT
 
 DEFAULT_BASE_URL = "https://ollama.com/api"
-TIMEOUT = 10.0
+TIMEOUT = HTTP_TIMEOUT
 
 
 def _number(value: Any) -> float | None:

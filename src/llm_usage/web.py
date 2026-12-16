@@ -23,7 +23,8 @@ import threading
 import time
 import tomllib
 from collections import OrderedDict
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Iterable
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
 from importlib.resources import files
@@ -76,6 +77,8 @@ logger = logging.getLogger(__name__)
 
 MIN_INTERVAL = 5.0    # 与 tui.py 一致
 MAX_INTERVAL = 3600.0
+ACTIVE_WINDOW = 600.0
+REFRESH_TICK = 1.0
 
 SESSION_COOKIE = "llm_usage_session"
 
@@ -157,21 +160,33 @@ def _client_key(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 class UsageCache:
-    """TTL cache around fetch_all; explicit invalidation bypasses the interval.
+    """TTL cache around fetch_all, kept fresh in the background while in use.
+
+    A cache requested within the last ``ACTIVE_WINDOW`` seconds is active:
+    ``get()`` returns its last result immediately, even past the TTL, and
+    ``UserCaches`` refetches it in the background (``claim_refresh`` +
+    ``run_refresh``). A cold cache, an invalidated one, or one that went stale
+    while idle fetches synchronously inside ``get()``.
 
     ``_fetched_at`` 是上次拉取完成时的 ``_monotonic()`` 读数,``None`` 表示从未
     拉取或已失效。monotonic 的零点未定义(Linux 上约等于主机开机时长),读数只能
     与另一次读数相减:若用 ``0.0`` 之类的常数代表"很久以前",开机时长不足
     interval 时失效会被静默忽略。测试替换模块级别名 ``llm_usage.web._monotonic``。
+
+    ``_lock`` 只保护缓存状态,从不跨拉取持有;``_fetch_lock`` 在每次拉取期间
+    持有,同一配置的拉取不会重叠。
     """
 
     def __init__(self, config: dict[str, Any], interval: float) -> None:
         self._config = config
         self._interval = max(min(interval, MAX_INTERVAL), MIN_INTERVAL)
         self._lock = threading.Lock()
+        self._fetch_lock = threading.Lock()
         self._results: list[PlatformResult] | None = None
         self._fetched_at: float | None = None  # _monotonic();None = 必须重新拉取
         self._fetched_at_iso: str = ""
+        self._last_access: float | None = None
+        self._refreshing = False
 
     @property
     def interval(self) -> float:
@@ -185,20 +200,25 @@ class UsageCache:
         fetched_at = self._fetched_at
         return fetched_at is None or _monotonic() - fetched_at >= self._interval
 
+    def _is_active(self) -> bool:
+        """Whether get() was called within ACTIVE_WINDOW. Caller must hold ``self._lock``."""
+        last = self._last_access
+        return last is not None and _monotonic() - last < ACTIVE_WINDOW
+
     def set_config(self, config: dict[str, Any]) -> None:
         """Replace config and force the next get() to refetch."""
-        with self._lock:
+        with self._fetch_lock, self._lock:
             self._config = config
             self._fetched_at = None
 
     def invalidate(self) -> None:
         """Force the next get() to refetch (used by POST /api/refresh).
 
-        必须获取 get() 拉取期间持有的同一把锁:有在途拉取时先等它结束再置失效,
-        保证随后的 get() 拿到的是失效之后才开始的拉取。若改成不加锁,点击前就已
-        开始的拉取完成时会覆盖 ``None``,届时需改用代数计数(拉取开始时记录代数)。
+        必须获取拉取期间持有的 ``_fetch_lock``:有在途拉取(含后台刷新)时先等它
+        结束再置失效,保证随后的 get() 拿到的是失效之后才开始的拉取。若改成不加锁,
+        点击前就已开始的拉取完成时会覆盖 ``None``,届时需改用代数计数。
         """
-        with self._lock:
+        with self._fetch_lock, self._lock:
             self._fetched_at = None
 
     def set_interval(self, interval: float) -> float:
@@ -208,19 +228,63 @@ class UsageCache:
             return self._interval
 
     def get(self) -> tuple[list[PlatformResult], str]:
-        """Return (results, fetched_at_utc_iso), refreshing when stale.
+        """Return (results, fetched_at_utc_iso) without waiting while active.
 
-        Holds the lock across the fetch so concurrent requests wait for the
-        same fresh result instead of thundering the provider APIs.
-        Double-check staleness after acquiring so only one thread fetches.
+        Only a cold, invalidated, or idle-and-stale cache fetches here;
+        concurrent callers then wait for that one fetch instead of thundering
+        the provider APIs.
         """
         with self._lock:
             results = self._results
-            if results is None or self._is_stale():
-                results = fetch_all(self._config)
-                self._results = results
-                self._fetched_at = _monotonic()
-                self._fetched_at_iso = datetime.now(timezone.utc).isoformat()
+            usable = self._fetched_at is not None and (self._is_active() or not self._is_stale())
+            self._last_access = _monotonic()
+            if results is not None and usable:
+                return results, self._fetched_at_iso
+        with self._fetch_lock:
+            with self._lock:
+                if self._results is not None and not self._is_stale():
+                    return self._results, self._fetched_at_iso
+            return self._fetch()
+
+    def claim_refresh(self) -> bool:
+        """Mark a background refresh as started if this active cache is past its TTL."""
+        with self._lock:
+            if (
+                self._refreshing or self._results is None or self._fetched_at is None
+                or not self._is_active() or not self._is_stale()
+            ):
+                return False
+            self._refreshing = True
+            return True
+
+    def run_refresh(self) -> None:
+        """Refetch a refresh claimed by claim_refresh(), unless already fresh again."""
+        try:
+            with self._fetch_lock:
+                with self._lock:
+                    if self._fetched_at is None or not self._is_stale():
+                        return
+                self._fetch()
+        finally:
+            with self._lock:
+                self._refreshing = False
+
+    def refresh_if_due(self) -> bool:
+        """Synchronously run a due background refresh; return whether one ran."""
+        if not self.claim_refresh():
+            return False
+        self.run_refresh()
+        return True
+
+    def _fetch(self) -> tuple[list[PlatformResult], str]:
+        """Fetch and store results. Caller must hold ``self._fetch_lock``."""
+        with self._lock:
+            config = self._config
+        results = fetch_all(config)
+        with self._lock:
+            self._results = results
+            self._fetched_at = _monotonic()
+            self._fetched_at_iso = datetime.now(timezone.utc).isoformat()
             return results, self._fetched_at_iso
 
 
@@ -234,8 +298,11 @@ class UserCaches:
     Manual refresh invalidates the caller's own config and visible shared
     owners' configs, never unrelated entries in this pool.
 
-    锁顺序:持有池锁 ``self._lock`` 时绝不获取单个 UsageCache 的锁——后者在
-    拉取上游期间一直被占用,否则一个配置的慢拉取会卡住所有用户的 get()。
+    ``start()`` runs a scheduler thread that calls ``refresh_due()`` every
+    ``REFRESH_TICK`` seconds; ``create_app`` ties it to the app lifespan.
+
+    锁顺序:持有池锁 ``self._lock`` 时绝不获取单个 UsageCache 的锁——其
+    ``_fetch_lock`` 在拉取上游期间一直被占用,否则一个配置的慢拉取会卡住所有用户的 get()。
     池锁内只做查找/快照,释放后再调用缓存方法。
     """
 
@@ -248,6 +315,7 @@ class UserCaches:
         self._interval_lock = threading.Lock()
         self._caches: OrderedDict[str, UsageCache] = OrderedDict()
         self._interval = max(min(interval, MAX_INTERVAL), MIN_INTERVAL)
+        self._scheduler: tuple[threading.Thread, threading.Event] | None = None
 
     @property
     def interval(self) -> float:
@@ -299,6 +367,56 @@ class UserCaches:
             for cache in caches:
                 cache.set_interval(value)
             return value
+
+    def refresh_due(self) -> list[threading.Thread]:
+        """Start a daemon thread per active cache past its TTL; return the threads."""
+        with self._lock:
+            caches = list(self._caches.values())
+        threads = []
+        for cache in caches:
+            if cache.claim_refresh():
+                thread = threading.Thread(
+                    target=self._refresh, args=(cache,), name="usage-refresh", daemon=True
+                )
+                thread.start()
+                threads.append(thread)
+        return threads
+
+    @staticmethod
+    def _refresh(cache: UsageCache) -> None:
+        try:
+            cache.run_refresh()
+        except Exception:  # noqa: BLE001 - background thread must not die silently
+            logger.exception("background usage refresh failed")
+
+    def start(self) -> None:
+        """Start the background refresh scheduler (idempotent)."""
+        with self._lock:
+            if self._scheduler is not None:
+                return
+            stopped = threading.Event()
+            thread = threading.Thread(
+                target=self._schedule, args=(stopped,), name="usage-refresh-scheduler",
+                daemon=True,
+            )
+            self._scheduler = (thread, stopped)
+        thread.start()
+
+    def stop(self) -> None:
+        """Stop the scheduler; refreshes already running finish on their own."""
+        with self._lock:
+            scheduler, self._scheduler = self._scheduler, None
+        if scheduler is not None:
+            thread, stopped = scheduler
+            stopped.set()
+            thread.join()
+
+    def _schedule(self, stopped: threading.Event) -> None:
+        while not stopped.wait(REFRESH_TICK):
+            try:
+                self.refresh_due()
+            except Exception:  # noqa: BLE001 - keep scheduling after unexpected errors
+                logger.exception("background usage refresh scheduling failed")
 
 
 # ---- 认证辅助 ----
@@ -947,7 +1065,17 @@ def inject_i18n_page(page: str, locale: str) -> str:
 def create_app(config: dict[str, Any], interval: float = 60.0) -> FastAPI:
     cache = UserCaches(interval)
     limiter = _LoginLimiter()
-    app = FastAPI(title="llm-usage")
+
+    @asynccontextmanager
+    async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        cache.start()
+        try:
+            yield
+        finally:
+            cache.stop()
+
+    app = FastAPI(title="llm-usage", lifespan=_lifespan)
+    app.state.usage_cache = cache
 
     @app.exception_handler(HTTPException)
     async def _localized_http_error(request: Request, exc: HTTPException) -> JSONResponse:
@@ -1271,9 +1399,9 @@ def create_app(config: dict[str, Any], interval: float = 60.0) -> FastAPI:
     @app.post("/api/interval")
     def usage_interval(
         body: dict[str, Any] = Body(...),
-        user: dict[str, Any] = Depends(api_user),
+        user: dict[str, Any] = Depends(api_admin),
     ) -> dict[str, Any]:
-        """调整自动刷新间隔(运行期、进程级,不写入 config.toml)。"""
+        """管理员调整服务端刷新间隔(运行期、进程级,不写入 config.toml)。"""
         value = body.get("interval")
         if (
             not isinstance(value, (int, float))

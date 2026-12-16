@@ -29,13 +29,14 @@ from llm_usage.models import (
     compute_percent,
     compute_remaining,
 )
+from llm_usage.providers.base import HTTP_TIMEOUT
 
 OPENAPI_HOST = "open.volcengineapi.com"
 OPENAPI_URL = f"https://{OPENAPI_HOST}/"
 OPENAPI_SERVICE = "ark"
 OPENAPI_REGION = "cn-beijing"
 OPENAPI_VERSION = "2024-01-01"
-TIMEOUT = 10.0
+TIMEOUT = HTTP_TIMEOUT
 
 # Coding Plan window labels (session / weekly / monthly)
 CODING_WINDOW_LABELS = {"session": "5小时", "weekly": "每周", "monthly": "每月"}

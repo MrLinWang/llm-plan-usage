@@ -44,8 +44,9 @@ form (``true`` = groups only, ``false`` = single key only); when absent,
 groups win if any are configured.  When ``use_groups`` is false, any
 stored groups are ignored.
 
-Each group is queried once per key and yields one row per **subscription
-window** the gateway reports — ``每日`` / ``每周`` / ``每月``, taken from the
+Groups are fetched concurrently (up to ``MAX_GROUP_WORKERS``) and merged in
+config order.  Each group is queried once per key and yields one row per
+**subscription window** the gateway reports — ``每日`` / ``每周`` / ``每月``, taken from the
 payload's ``subscription`` block (``{prefix}_usage_usd`` /
 ``{prefix}_limit_usd``, ``expires_at``) and summed across the group's
 successful keys; the config ``daily_limit`` still overrides the ``每日``
@@ -76,10 +77,12 @@ from llm_usage.models import (
     compute_remaining,
 )
 from llm_usage.platform_keys import canonical_platform_key
+from llm_usage.providers.base import HTTP_TIMEOUT
 
 DEFAULT_USAGE_PATH = "/v1/usage"
-TIMEOUT = 10.0
+TIMEOUT = HTTP_TIMEOUT
 MAX_KEY_WORKERS = 8
+MAX_GROUP_WORKERS = 8
 
 logger = logging.getLogger(__name__)
 
@@ -566,17 +569,23 @@ class Sub2ApiProvider:
 
             entries: list[UsageEntry] = []
             failures: list[str] = []
-            for index, group in enumerate(groups):
-                group_entries, group_failures, _breakdown = self._fetch_group(
-                    group,
-                    index,
-                    client,
-                    base_url,
-                    usage_path,
-                    _group_name(group, index),
-                    platform_key,
-                    config.get("daily_limit"),
-                )
+            with ThreadPoolExecutor(max_workers=min(MAX_GROUP_WORKERS, len(groups))) as pool:
+                futures = [
+                    pool.submit(
+                        self._fetch_group,
+                        group,
+                        index,
+                        client,
+                        base_url,
+                        usage_path,
+                        _group_name(group, index),
+                        platform_key,
+                        config.get("daily_limit"),
+                    )
+                    for index, group in enumerate(groups)
+                ]
+                outcomes = [future.result() for future in futures]
+            for group_entries, group_failures, _breakdown in outcomes:
                 entries.extend(group_entries)
                 failures.extend(group_failures)
             if not entries:

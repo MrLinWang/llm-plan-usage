@@ -139,6 +139,8 @@
     "加载中…": "Loading…",
     "马上刷新": "Refresh now",
     "自动刷新间隔": "Auto-refresh interval",
+    "服务端刷新间隔": "Server refresh interval",
+    "网页刷新间隔": "Page refresh interval",
     "错误": "Error",
     "提示": "Warning",
     "无数据": "No data",

@@ -22,11 +22,12 @@ from urllib.parse import quote, urlsplit, urlunsplit
 import httpx
 
 from llm_usage.models import PlatformResult, UsageEntry, compute_percent
+from llm_usage.providers.base import HTTP_TIMEOUT
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_BASE_URL = "https://amr-api.open-design.ai"
-TIMEOUT = 10.0
+TIMEOUT = HTTP_TIMEOUT
 CONTROL_KEY_REQUIRED = "配置错误：用量查询需要 control_key（vela_ctrl_），模型 API key 无法查询用量"
 PARTIAL_WARNING = "部分用量数据缺失或无效"
 _WINDOW_LABELS = {18000: "5小时", 86400: "每日", 604800: "每周", 2592000: "每月"}

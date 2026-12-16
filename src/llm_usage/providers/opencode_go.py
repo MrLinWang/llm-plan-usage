@@ -35,9 +35,10 @@ from llm_usage.models import (
     PlatformResult,
     UsageEntry,
 )
+from llm_usage.providers.base import HTTP_TIMEOUT
 
 DEFAULT_BASE_URL = "https://opencode.ai/zen/go/v1"
-TIMEOUT = 10.0
+TIMEOUT = HTTP_TIMEOUT
 
 WINDOW_LABELS = {"rolling": "5小时", "weekly": "每周", "monthly": "每月"}
 EXPIRED_HINT = "API key 已过期，请在 OpenCode Console 重新生成"

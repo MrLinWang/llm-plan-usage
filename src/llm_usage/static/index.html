@@ -929,6 +929,7 @@ fetch("/api/auth/state").then(function (r) { return r.json(); }).then(function (
     } else if (s.allow_user_providers !== false) {
       document.getElementById("nav-config").hidden = false;
     }
+    setIntervalMode(Boolean(s.user.is_admin));
   }
 });
 document.getElementById("logout").addEventListener("click", async function () {
@@ -1905,7 +1906,7 @@ function renderPlatforms(platforms) {
 }
 
 // ---- 刷新循环 ----
-// 首次加载后立即拉取；成功后按服务端 interval 秒调度下一次轮询。
+// 首次加载后立即拉取；成功后按 pollInterval() 秒调度下一次轮询。
 // 失败时 10 秒后重试，不清空旧卡片。setInterval(1000) 同时维护：
 // 1) 状态行中的「下次刷新 Ns」倒计时；2) 各 entry 的「重置倒计时」。
 
@@ -1921,8 +1922,8 @@ function render(data) {
   errorState = null;
   renderPlatforms(data.platforms || []);
   if (typeof data.interval === "number") currentInterval = data.interval;
-  syncIntervalSelect(currentInterval);
-  schedule(currentInterval);
+  syncIntervalSelect(pollInterval());
+  schedule(pollInterval());
 }
 
 // 统一的用量拉取:401 跳登录页,非 2xx 抛错(消息取响应 error 字段)。
@@ -1964,13 +1965,35 @@ async function refresh(force) {
 // 「马上刷新」POST /api/refresh:绕过自身及可见共享来源的配置缓存,
 // 不失效无关用户的缓存。等待时保留旧卡片,持续显示加载/刷新提示;
 // 仅最新请求的成功响应进入 render() 更新卡片并重新调度轮询。
-// 间隔下拉 POST /api/interval:修改服务端 TTL;所有已打开的页面在
-// 下次轮询响应的 interval 字段里收到新值后自行对齐。
+// 管理员的间隔下拉 POST /api/interval 修改服务端刷新间隔,其他页面在下次
+// 轮询响应的 interval 字段里收到新值。普通用户的下拉只改本浏览器的网页
+// 刷新间隔(localStorage),未设置时跟随服务端间隔。
 
 var refreshBtn = document.getElementById("refresh-now");
 var intervalSelect = document.getElementById("interval-select");
 
 var INTERVAL_PRESETS = [10, 30, 60, 300, 600, 1800, 3600];
+var PAGE_INTERVAL_KEY = "llm-usage-page-interval";
+var canSetServerInterval = false;
+var pageInterval = null;
+try {
+  var storedPageInterval = Number(localStorage.getItem(PAGE_INTERVAL_KEY));
+  if (INTERVAL_PRESETS.indexOf(storedPageInterval) >= 0) pageInterval = storedPageInterval;
+} catch (_) { /* localStorage 不可用时跟随服务端间隔 */ }
+
+function pollInterval() {
+  return canSetServerInterval || !pageInterval ? currentInterval : pageInterval;
+}
+
+function setIntervalMode(isAdmin) {
+  canSetServerInterval = isAdmin;
+  var label = isAdmin ? "服务端刷新间隔" : "网页刷新间隔";
+  if (window.tr) label = window.tr(label);
+  intervalSelect.title = label;
+  intervalSelect.setAttribute("aria-label", label);
+  syncIntervalSelect(pollInterval());
+  if (lastFetchedLocal && !refreshing && !errorState) schedule(pollInterval());
+}
 
 function intervalLabel(sec) {
   if (sec >= 3600 && sec % 3600 === 0) return (sec / 3600) + "小时";
@@ -2014,7 +2037,14 @@ refreshBtn.addEventListener("click", function () {
 
 intervalSelect.addEventListener("change", async function () {
   var sec = Number(intervalSelect.value);
-  if (!sec || sec === currentInterval) return;
+  if (!sec) return;
+  if (!canSetServerInterval) {
+    pageInterval = sec;
+    try { localStorage.setItem(PAGE_INTERVAL_KEY, String(sec)); } catch (_) {}
+    if (!refreshing && !errorState) schedule(sec);
+    return;
+  }
+  if (sec === currentInterval) return;
   intervalSelect.disabled = true;
   try {
     var data = await fetchUsage("/api/interval", {

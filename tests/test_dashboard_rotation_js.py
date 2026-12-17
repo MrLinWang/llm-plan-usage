@@ -54,6 +54,7 @@ class Element {
   appendChild(child) { child.parent = this; this.children.push(child); return child; }
   setAttribute(name, value) { this.attributes[name] = value; }
   addEventListener(name, callback) { this.events[name] = callback; }
+  dispatchEvent(event) { this.events[event.type]?.(event); }
   click() { this.events.click({stopPropagation() {}}); }
   matches(selector) {
     if (selector === ':hover') return Boolean(this.hovered);
@@ -78,12 +79,19 @@ global.document = {createElement: tag => new Element(tag), activeElement: null, 
                    documentElement: {dataset: {}}};
 let reducedMotion = false;
 global.window = {matchMedia: () => ({matches: reducedMotion})};
-global.entryTableTpl = {content: {cloneNode() {
+global.usageMode = 'used';
+function entryTable() {
   const fragment = new Element('fragment');
   const table = fragment.appendChild(new Element('table'));
+  const head = table.appendChild(new Element('thead'));
+  for (const cls of ['wide-label', 'compact-label', 'secondary-col']) {
+    head.appendChild(new Element('span')).className = cls;
+  }
   table.appendChild(new Element('tbody'));
   return fragment;
-}}};
+}
+global.entryTableTpl = {content: entryTable()};
+entryTableTpl.content.cloneNode = entryTable;
 global.platformsEl = new Element('div');
 global.getComputedStyle = () => ({gridTemplateColumns: '1fr 1fr'});
 global.expandedPlatformKeys = new Set();
@@ -285,6 +293,55 @@ for (const mode of ['normal', 'compact', 'ultra']) {
 
 def test_sub2api_collapsed_accounts_rotate_without_mixing_period_totals() -> None:
     _run_dashboard_script(_SUB2API_ROTATION)
+
+
+def test_usage_mode_switch_preserves_current_account_and_window_totals() -> None:
+    _run_dashboard_script(r"""
+const picker = new Element('div');
+const radio = {};
+picker.querySelector = selector => {
+  assert.equal(selector, 'input[value="remaining"]');
+  return radio;
+};
+document.getElementById = id => id === 'usage-mode' ? picker : null;
+const preferences = new Map([['llm-usage-mode', 'remaining']]);
+global.localStorage = {
+  getItem: key => preferences.get(key),
+  setItem: (key, value) => preferences.set(key, value)
+};
+vm.runInThisContext(html.slice(html.indexOf('var USAGE_MODE_KEY'),
+                              html.indexOf('// ---- 主题切换')));
+assert.equal(radio.checked, true);
+assert.equal(entryTableTpl.content.querySelector('.wide-label').textContent, '剩余');
+const gateway = fixture('sub2api');
+renderPlatformsAtMode([gateway], 'compact');
+const card = platformsEl.children[0];
+const timer = [...activeTimers.values()][0];
+timer.callback();
+assert.equal(card.querySelector('.compact-value').textContent, '$98/$100');
+assert.equal(card.querySelector('.summary-bar').textContent, '97%');
+picker.events.change({target: {value: 'used'}});
+assert.equal(preferences.get('llm-usage-mode'), 'used');
+assert.equal(card.querySelector('.compact-label').textContent, '已用/限额');
+assert.equal(card.querySelector('.compact-value').textContent, '$2/$100');
+assertDailySummary(card);
+assert.equal(card.querySelector('.summary-bar').textContent, '3%');
+timer.callback();
+picker.events.change({target: {value: 'remaining'}});
+assert.equal(card.querySelector('.secondary-col').textContent, '已用');
+assert.equal(card.querySelector('.compact-value').textContent, '$97/$100');
+assert.equal(card.querySelector('.summary-row').querySelector('.usage-cell').title,
+             '剩余 $485，限额 $500');
+assert.equal(activeTimers.size, 1);
+card.querySelector('.entry-toggle').click();
+assert.equal(card.querySelector('.expanded-entry-grid').querySelector('.bar-label').textContent,
+             '99%');
+renderPlatformsAtMode([gateway], 'bars');
+assert.equal(platformsEl.querySelector('.summary-row').textContent, '合计每日97%');
+picker.events.change({target: {value: 'used'}});
+assert.equal(platformsEl.querySelector('.summary-row').textContent, '合计每日3%');
+assert.equal(gateway.entries[0].percent, 1);
+""")
 
 
 _PERIOD_PAGING = r"""
@@ -596,19 +653,22 @@ function barOnlyRows(body) { return body.querySelectorAll('.bar-only-row'); }
                                 html.indexOf('// ---- 刷新循环')));
   const original = renderPlatformsAtMode;
   const tried = [];
-  global.renderPlatformsAtMode = (platforms, mode) => {
-    tried.push(mode);
-    original(platforms, mode);
+  global.renderPlatformsAtMode = (platforms, mode, density) => {
+    original(platforms, mode, density);
+    tried.push([mode, document.documentElement.dataset.density]);
   };
-  global.pageFitsViewport = () => tried.length === 3;
+  const detailLayouts = [
+    ['normal', 'normal'], ['compact', 'compact'], ['compact', 'ultra'], ['ultra', 'ultra']
+  ];
+  global.pageFitsViewport = () => tried.length === detailLayouts.length;
   renderPlatforms([kimi]);
-  assert.deepEqual(tried, ['normal', 'compact', 'ultra']);
+  assert.deepEqual(tried, detailLayouts);
   assert.equal(platformsEl.querySelector('.bars-only'), null);
   platformsEl.querySelector('.entry-toggle').click();
   tried.length = 0;
   global.pageFitsViewport = () => false;
   renderPlatforms([kimi]);
-  assert.deepEqual(tried, ['normal', 'compact', 'ultra', 'bars']);
+  assert.deepEqual(tried, [...detailLayouts, ['bars', 'ultra']]);
   assert.equal(document.documentElement.dataset.density, 'ultra');
   const expanded = platformsEl.querySelector('.bars-only');
   assert.ok(expanded.classList.contains('is-expanded'));
@@ -631,6 +691,57 @@ function barOnlyRows(body) { return body.querySelectorAll('.bar-only-row'); }
 def test_bars_density_collapses_single_account_windows_to_bar_rows() -> None:
     """Past ultra, one bar keeps its values and multiple bars use one row per window."""
     _run_dashboard_script(_BARS_DENSITY)
+
+
+def test_layout_keeps_details_when_more_columns_or_tighter_rows_fit() -> None:
+    """Keep expanded windows visible before falling back to bars, including on resize."""
+    _run_dashboard_script(r"""
+vm.runInThisContext(html.slice(html.indexOf('function pageFitsViewport('),
+                              html.indexOf('// ---- 刷新循环')));
+const windows = ['5小时', '每周', '每月'].map(label => windowEntry(label, '$'));
+const kimi = platform(windows.slice(0, 2), {name: 'kimi', display_name: 'Kimi Code'});
+const agent = platform(windows);
+const gateway = fixture('sub2api');
+const cards = [kimi, agent, gateway];
+for (const card of cards) {
+  expandedPlatformKeys.add(JSON.stringify([card.name, card.display_name, 0]));
+}
+global.getComputedStyle = () => {
+  const narrow = document.documentElement.dataset.density === 'ultra';
+  return {gridTemplateColumns: narrow ? '1fr 1fr 1fr' : '1fr 1fr'};
+};
+Object.defineProperty(document.documentElement, 'scrollHeight', {get() {
+  if (platformsEl.querySelector('.bars-only')) return 500;
+  if (document.documentElement.dataset.density !== 'ultra') return 1200;
+  if (platformsEl.children[0].classList.contains('is-expanded')) return 1100;
+  if (platformsEl.classList.contains('tight-rows')) return 700;
+  return platformsEl.classList.contains('share-rows') ? 800 : 900;
+}});
+for (const [height, shared, tight] of [
+  [1000, false, false], [850, true, false], [750, false, true], [600, false, false],
+  [1000, false, false]
+]) {
+  window.innerHeight = height;
+  renderPlatforms(cards);
+  assert.equal(platformsEl.classList.contains('share-rows'), shared);
+  assert.equal(platformsEl.classList.contains('tight-rows'), tight);
+  assert.equal(activeTimers.size, 1);
+  const [first, expanded, multi] = platformsEl.children;
+  assert.ok(expanded.classList.contains('single-column'));
+  assert.ok(!multi.classList.contains('single-column'));
+  assert.equal(multi.querySelectorAll('.expanded-entry-column').length, 3);
+  assert.equal(multi.querySelectorAll('.summary-row').length, 1);
+  if (height === 600) {
+    assert.equal(platformsEl.querySelectorAll('.bars-only').length, 3);
+  } else {
+    assert.equal(platformsEl.querySelector('.bars-only'), null);
+    assert.equal(first.querySelectorAll('.usage-cell').length, 2);
+    assert.equal(expanded.querySelectorAll('.usage-cell').length, 3);
+    assert.equal(multi.querySelectorAll('.usage-cell').length, 6);
+  }
+}
+assert.equal(expandedPlatformKeys.size, 3);
+""")
 
 
 _GATEWAY_BARS = r"""

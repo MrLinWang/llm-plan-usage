@@ -19,6 +19,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const html = fs.readFileSync(process.argv[1], 'utf8');
+global.usageMode = 'used';
 // Load the page's actual formatting/aggregation and row renderer, without its polling loop.
 vm.runInThisContext(html.slice(html.indexOf('function p2('),
                               html.indexOf('// ---- Sub2API')));
@@ -119,5 +120,22 @@ checkBar(0, true, 'green', '0%', fullBalanceRows.children[1]);
 const fullBalanceTotals = document.createElement('tbody');
 appendSummaryRows(fullBalanceTotals, totalEntry([full, full]));
 checkBar(0, true, 'green', '0%', fullBalanceTotals.children[1]);
+
+usageMode = 'remaining';
+const walletCells = dataRow(scaled).children;
+assert.equal(walletCells[1].children[1].textContent, '$25/$100');
+assert.equal(walletCells[1].attributes['aria-label'], '剩余 $25，最大余额 $100');
+assert.equal(walletCells[3].children[0].textContent, '-');
+assert.equal(barWrap(75, true).title, '剩余占比 = 当前余额 ÷ 最大余额');
+checkBar(100, true, 'green', '100%', barRow(0, true));
+checkBar(0, true, 'red', '0%', barRow(100, true));
+checkBar(20, false, 'yellow', '20%', barRow(80, false));
+checkBar(1.1, false, 'red', '1%', barRow(98.9, false));
+assert.equal(barWrap(null, false), null);
+assert.equal(barOnlyRow(wallet(-2)).children[1].textContent, '$-2');
+assert.equal(barOnlyRow({...usage, used: 15}).children[1].textContent, '已用 $15');
+const ratio = {...usage, percent: 25, unit: '%'};
+assert.equal(dataRow(ratio).children[1].children[0].textContent, '-');
+checkBar(75, false, 'green', '75%', barRow(ratio.percent, false));
 """
     subprocess.run([node, "-e", script, str(dashboard)], check=True, capture_output=True, text=True)

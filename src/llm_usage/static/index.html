@@ -186,6 +186,9 @@
     grid-column: 1 / -1;
     height: auto;
   }
+  #platforms.share-rows .platform.single-column {
+    grid-column: auto;
+  }
   .expanded-entry-grid {
     display: grid;
     grid-template-columns: repeat(var(--expanded-columns, 1), minmax(0, 1fr));
@@ -230,6 +233,43 @@
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
   }
   .pill-btn:focus-visible {
+    outline: 2px solid var(--cyan);
+    outline-offset: 2px;
+  }
+  #usage-mode {
+    display: inline-flex;
+    flex: none;
+    margin-left: auto;
+    padding: 2px;
+    border: 1px solid var(--sep);
+    border-radius: 999px;
+    background: var(--surface-raised);
+    font-size: 13px;
+  }
+  #usage-mode label { position: relative; }
+  #usage-mode input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    opacity: 0;
+    cursor: pointer;
+  }
+  #usage-mode span {
+    display: block;
+    padding-inline: 12px;
+    border-radius: 999px;
+    line-height: 28px;
+    color: var(--dim);
+  }
+  #usage-mode label:hover span { color: var(--fg); }
+  #usage-mode input:checked + span {
+    background: var(--accent-soft);
+    color: var(--cyan);
+    font-weight: 700;
+  }
+  #usage-mode input:focus-visible + span {
     outline: 2px solid var(--cyan);
     outline-offset: 2px;
   }
@@ -445,7 +485,7 @@
   .bar-wrap { display: flex; align-items: center; gap: 10px; }
   .bar-track {
     flex: 1;
-    height: clamp(5px, 1vh, 10px);
+    height: 8px;
     background: var(--track);
     border-radius: 999px;
     overflow: hidden;
@@ -476,7 +516,6 @@
     font-weight: 600;
   }
   .bar-only-row .entry-label { width: 1%; padding-right: 12px; }
-  .platform.bars-only .bar-only-row .bar-track { height: 8px; }
   .bar-only-value { font-weight: 700; }
   @keyframes row-in {
     from { transform: translateY(2px); }
@@ -531,11 +570,11 @@
   @container (max-width: 520px) {
     .platform-head { gap: 6px; padding-bottom: 6px; }
     table { table-layout: fixed; }
-    th { padding-right: 5px; }
+    th { padding-right: 5px; overflow: hidden; text-overflow: ellipsis; }
     td { padding-right: 5px; }
     .window-col { width: 24%; }
     .usage-col { width: 31%; }
-    .remaining-col { width: 21%; }
+    .secondary-col { width: 21%; }
     .countdown-col { width: 24%; }
     .limit-col, .reset-col { display: none; }
     .wide-value, .wide-label { display: none; }
@@ -544,7 +583,7 @@
       overflow: hidden;
       text-overflow: ellipsis;
     }
-    .usage-cell, .remaining-cell, .countdown-cell {
+    .used-cell, .remaining-cell, .countdown-cell {
       overflow: hidden;
       text-overflow: ellipsis;
     }
@@ -558,20 +597,23 @@
     }
   }
 
-  @media (max-width: 560px) {
+  @media (max-width: 660px) {
     .overview-card { border-radius: 12px; }
-    .card-head { gap: 8px; }
-    .head-nav { gap: 4px; }
+    .card-head { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 4px 8px; }
+    .card-head > :first-child { display: contents; }
+    .overview-card .title { margin-bottom: 0; }
+    .overview-card .status { grid-area: 2 / 1 / 3 / 3; }
+    .head-nav { gap: 4px; grid-area: 1 / 2 / 2 / 4; justify-self: end; }
+    #usage-mode span { line-height: 24px; padding-inline: 9px; }
     .pill-btn, #interval-select { min-height: 30px; }
     .pill-btn { padding-inline: 9px; }
     #interval-select { max-width: 74px; padding-inline: 6px; }
     #platforms { margin-top: 8px; gap: 8px; }
   }
 
-  @media (max-width: 390px) {
+  @media (max-width: 430px) {
     .refresh-label { display: none; }
-    #refresh-now { width: 31px; padding-inline: 0; font-size: 16px; }
-    .overview-card .title { max-width: 135px; white-space: nowrap; }
+    #refresh-now { width: 31px; padding-inline: 0; font-size: 16px; line-height: 1; }
   }
 
   /* 高度不足时利用横向空间增加卡片列数，并压平顶栏；正文大小保持不变。 */
@@ -581,19 +623,18 @@
     }
   }
 
-  @media (max-height: 700px) and (min-width: 561px) {
+  @media (max-height: 700px) and (min-width: 661px) {
     .overview-card .card-head > :first-child {
       display: flex;
       align-items: center;
-      gap: 14px;
+      flex-wrap: wrap;
+      gap: 4px 14px;
       min-width: 0;
     }
     .overview-card .title { margin-bottom: 0; white-space: nowrap; }
-    .overview-card .status { white-space: nowrap; }
   }
 
   @media (max-height: 520px) {
-    .bar-track { height: 4px; }
     .platform-head { margin-bottom: 0; }
   }
 
@@ -617,16 +658,19 @@
     margin-bottom: 0;
     padding-bottom: 5px;
   }
-  html[data-density="compact"] .bar-track { height: 6px; }
-  html[data-density="ultra"] .bar-track { height: 4px; }
   html[data-density="ultra"] .bar-row td { padding-bottom: 1px; }
+  #platforms.tight-rows table { line-height: 1.25; }
+  #platforms.tight-rows th { padding-block: 1px; }
+  #platforms.tight-rows td { padding-block: 0; }
+  #platforms.tight-rows .plan-head td { padding-top: 3px; }
 
-  @media (min-width: 561px) {
+  @media (min-width: 661px) {
     html[data-density="compact"] .overview-card .card-head > :first-child,
     html[data-density="ultra"] .overview-card .card-head > :first-child {
       display: flex;
       align-items: center;
-      gap: 14px;
+      flex-wrap: wrap;
+      gap: 4px 14px;
       min-width: 0;
     }
     html[data-density="compact"] .overview-card .title,
@@ -634,8 +678,6 @@
       margin-bottom: 0;
       white-space: nowrap;
     }
-    html[data-density="compact"] .overview-card .status,
-    html[data-density="ultra"] .overview-card .status { white-space: nowrap; }
   }
 </style>
 <script>
@@ -658,6 +700,10 @@
       <div>
         <div id="title" class="title">LLM 用量总览</div>
         <div id="status" class="status" aria-live="polite">加载中…</div>
+      </div>
+      <div id="usage-mode" role="radiogroup" aria-label="用量显示方式">
+        <label><input type="radio" name="usage-mode" value="used" checked><span>已用</span></label>
+        <label><input type="radio" name="usage-mode" value="remaining"><span>剩余</span></label>
       </div>
       <div class="head-nav">
         <button id="refresh-now" class="pill-btn" type="button" title="忽略缓存，立即重新获取各平台用量" aria-label="马上刷新">↻ <span class="refresh-label">刷新</span></button>
@@ -705,8 +751,9 @@
       <tr>
         <th class="window-col">窗口</th>
         <th class="num usage-col"><span class="wide-label">已用</span><span class="compact-label">已用/限额</span></th>
-        <th class="num limit-col">限额</th><th class="num remaining-col">剩余</th>
-        <th class="reset-col">重置时间</th><th class="num countdown-col">重置倒计时</th>
+        <th class="num limit-col">限额</th><th class="num secondary-col">剩余</th>
+        <th class="reset-col">重置时间</th>
+        <th class="num countdown-col"><span class="wide-label">重置倒计时</span><span class="compact-label">倒计时</span></th>
       </tr>
     </thead>
     <tbody></tbody>
@@ -751,6 +798,31 @@ function setPlatformExpanded(stateKey, expanded) {
     sessionStorage.setItem(EXPANDED_STATE_KEY, JSON.stringify(Array.from(expandedPlatformKeys)));
   } catch (_) { /* sessionStorage 不可用时仍保留内存状态 */ }
 }
+
+var USAGE_MODE_KEY = "llm-usage-mode";
+var usageMode = "used";
+var usageModePicker = document.getElementById("usage-mode");
+try {
+  if (localStorage.getItem(USAGE_MODE_KEY) === "remaining") usageMode = "remaining";
+} catch (_) {}
+
+function syncUsageHeader(table) {
+  var remaining = usageMode === "remaining";
+  table.querySelector(".wide-label").textContent = remaining ? "剩余" : "已用";
+  table.querySelector(".compact-label").textContent = remaining ? "剩余/限额" : "已用/限额";
+  table.querySelector(".secondary-col").textContent = remaining ? "已用" : "剩余";
+}
+
+usageModePicker.querySelector('input[value="' + usageMode + '"]').checked = true;
+syncUsageHeader(entryTableTpl.content);
+usageModePicker.addEventListener("change", function (event) {
+  usageMode = event.target.value;
+  try { localStorage.setItem(USAGE_MODE_KEY, usageMode); } catch (_) {}
+  syncUsageHeader(entryTableTpl.content);
+  platformsEl.querySelectorAll(".platform").forEach(function (card) {
+    card.dispatchEvent(new Event("usage-mode-change"));
+  });
+});
 
 // ---- 主题切换 ----
 // data-theme 由 <head> 中的脚本在首屏前设置;这里同步按钮文字并处理点击。
@@ -1184,7 +1256,7 @@ function totalEntry(entries) {
 // 弹层节点挂在分组数据行 tr(.breakdown-row) 内,以行为定位祖先;
 // renderPlatforms 每次重建 #platforms,旧节点连监听一起销毁,无泄漏。
 // 每行显示 key_breakdown 项:配置了名称(name)显示名称,否则回退 #N;
-// 成功(ok)绿色显示用量,失败红色显示 error 文案。
+// 同组 Key 共用配额，两种显示模式下都列出各 Key 的已用量，失败时显示错误。
 
 // 关闭页面上所有已打开的弹层(同一时刻只开一个)。
 function closeKeyPopovers() {
@@ -1192,13 +1264,15 @@ function closeKeyPopovers() {
   for (var i = 0; i < open.length; i++) open[i].remove();
 }
 
-// 构建弹层:标题 = 组名 + 「各 Key 用量」;逐 Key 行 = #N + 用量/错误。
 function buildKeyPopover(entry) {
   var pop = el("div", "key-popover");
   // 点击弹层内部不冒泡,避免触发行 toggle 误关
   pop.addEventListener("click", function (ev) { ev.stopPropagation(); });
   var title = el("div", "key-pop-title");
-  title.textContent = entry.label + " · 各 Key 用量";
+  title.textContent = (window.tLabel ? window.tLabel(entry.label) : entry.label) + " · ";
+  var usageLabel = el("span");
+  usageLabel.textContent = "各 Key 已用量";
+  title.appendChild(usageLabel);
   pop.appendChild(title);
   entry.key_breakdown.forEach(function (item) {
     var row = el("div", "key-pop-row");
@@ -1225,27 +1299,13 @@ function buildKeyPopover(entry) {
 function dataRow(entry) {
   var tr = el("tr");
   var values = entryValueTexts(entry);
-  var used = values.used;
-  var limit = values.limit;
-  var remaining = values.remaining;
-  var compactUsed = used === "-" ? "-" : fmtCompactValue(entry.used, entry.unit);
-  var compactLimit = limit === "-"
-    ? "-" : entry.limit === null ? "∞" : fmtCompactValue(entry.limit, entry.unit);
-  var compactRemaining = remaining === "-"
-    ? "-" : fmtCompactValue(entry.remaining, entry.unit);
+  var secondary = usageMode === "remaining" ? "used" : "remaining";
   tr.appendChild(entryLabelCell(tr, entry));
-  tr.appendChild(responsiveValueCell(
-    used,
-    compactUsed + "/" + compactLimit,
-    "num usage-cell",
-    "已用 " + used + (isBalanceOnly(entry) && entry.limit !== null ? "，最大余额 " : "，限额 ") + limit
-  ));
-  var limitCell = td(limit, "num limit-col");
+  tr.appendChild(amountCell(entry, values, usageMode));
+  var limitCell = td(values.limit, "num limit-col");
   if (isBalanceOnly(entry) && entry.limit !== null) limitCell.title = "用户设置的最大余额";
   tr.appendChild(limitCell);
-  tr.appendChild(responsiveValueCell(
-    remaining, compactRemaining, "num remaining-cell", "剩余 " + remaining
-  ));
+  tr.appendChild(amountCell(entry, values, secondary));
   var reset = td(fmtResetCell(entry.reset_at), "dim reset-col");
   reset.title = fmtResetCell(entry.reset_at);
   tr.appendChild(reset);
@@ -1257,6 +1317,23 @@ function dataRow(entry) {
     : "无重置时间";
   tr.appendChild(cd);
   return tr;
+}
+
+function amountText(mode, value) {
+  return (mode === "remaining" ? "剩余 " : "已用 ") + value;
+}
+
+function amountCell(entry, values, mode) {
+  var value = values[mode];
+  var compact = value === "-" ? "-" : fmtCompactValue(entry[mode], entry.unit);
+  var label = amountText(mode, value);
+  var cls = "num " + mode + "-cell";
+  if (mode === usageMode) {
+    cls += " usage-cell";
+    compact += "/" + (entry.limit === null ? values.limit : fmtCompactValue(entry.limit, entry.unit));
+    label += (isBalanceOnly(entry) && entry.limit !== null ? "，最大余额 " : "，限额 ") + values.limit;
+  }
+  return responsiveValueCell(value, compact, cls, label);
 }
 
 // 数据行与 bars 档单行共用的已用/限额/剩余文字(特殊行规则同 _make_data_line)。
@@ -1299,18 +1376,28 @@ function entryLabelCell(tr, entry) {
   return labelCell;
 }
 
-// 进度条 + 百分比;没有百分比时返回 null。
+// 进度条和百分比跟随显示模式，警告颜色始终按已用比例判断。
 function barWrap(percent, balanceOnly) {
   if (percent === null || percent === undefined) return null;
   var color = pctColor(percent);
+  var usedPercent = Math.min(Math.max(percent, 0), 100);
+  var remaining = usageMode === "remaining";
+  var displayed = remaining ? cleanTotal(100 - usedPercent) : usedPercent;
   var wrap = el("div", "bar-wrap");
+  wrap.setAttribute("role", "meter");
+  wrap.setAttribute("aria-label", remaining ? "剩余" : "已用");
+  wrap.setAttribute("aria-valuemin", "0");
+  wrap.setAttribute("aria-valuemax", "100");
+  wrap.setAttribute("aria-valuenow", String(displayed));
   var track = el("div", "bar-track");
   var fill = el("div", "bar-fill " + color);
-  fill.style.width = Math.min(Math.max(percent, 0), 100) + "%";
+  fill.style.width = displayed + "%";
   track.appendChild(fill);
   var label = el("span", "bar-label " + color + "-text");
-  label.textContent = Math.round(percent) + "%";
-  if (balanceOnly) wrap.title = "用量占比 = (最大余额 - 当前余额) ÷ 最大余额";
+  label.textContent = Math.round(displayed) + "%";
+  if (balanceOnly) {
+    wrap.title = remaining ? "剩余占比 = 当前余额 ÷ 最大余额" : "用量占比 = (最大余额 - 当前余额) ÷ 最大余额";
+  }
   wrap.appendChild(track);
   wrap.appendChild(label);
   return wrap;
@@ -1338,14 +1425,18 @@ function barOnlyRow(entry, accountName) {
   }
   tr.appendChild(entryLabelCell(tr, entry));
   var wrap = barWrap(entry.percent, balanceOnly);
-  var cell = td(wrap ? "" : values.remaining !== "-" ? values.remaining : values.used,
-                wrap ? "" : "num bar-only-value", accountName ? 4 : 5);
+  var fallback = values[usageMode];
+  if (fallback === "-" && balanceOnly) fallback = values.remaining;
+  if (fallback === "-" && values.used !== "-") fallback = amountText("used", values.used);
+  var cell = td(wrap ? "" : fallback, wrap ? "" : "num bar-only-value", accountName ? 4 : 5);
   if (wrap) cell.appendChild(wrap);
   var details = [];
-  if (values.used !== "-") {
-    details.push("已用 " + values.used + (values.limit !== "-" ? " / " + values.limit : ""));
-  }
-  if (values.remaining !== "-") details.push("剩余 " + values.remaining);
+  var modes = usageMode === "remaining" ? ["remaining", "used"] : ["used", "remaining"];
+  modes.forEach(function (mode) {
+    if (values[mode] === "-") return;
+    var showLimit = mode === usageMode && !balanceOnly && values.limit !== "-";
+    details.push(amountText(mode, values[mode]) + (showLimit ? " / " + values.limit : ""));
+  });
   if (balanceOnly && entry.limit !== null) details.push("最大余额 " + values.limit);
   if (entry.reset_at) {
     details.push((entry.reset_kind === "expires" ? "到期时间 " : "重置时间 ") +
@@ -1745,7 +1836,9 @@ function platformCard(p, displayMode, stateKey) {
       );
       card.appendChild(expandedGrid);
     }
+    card.classList.toggle("single-column", expanded && expandedGrid.children.length === 1);
   };
+  var renderRows;
   if (rotatingCollapses) {
     var rotationOffset = 0;
     var independentExpanded = initiallyExpanded;
@@ -1780,7 +1873,7 @@ function platformCard(p, displayMode, stateKey) {
         page.forEach(function (entry) { appendEntryRows(body, entry, rowClass); });
       }
     };
-    var renderIndependentRows = function () {
+    renderRows = function () {
       closeKeyPopovers();
       card.classList.toggle("is-expanded", independentExpanded);
       if (rotationIndicator) rotationIndicator.hidden = independentExpanded;
@@ -1802,7 +1895,6 @@ function platformCard(p, displayMode, stateKey) {
       entryToggle.setAttribute("aria-label", entryToggle.title);
       entryToggle.setAttribute("aria-expanded", String(independentExpanded));
     };
-    renderIndependentRows();
     if (rotationIndicator) {
       rotationIndicator.addEventListener("click", function (event) {
         event.stopPropagation();
@@ -1814,7 +1906,7 @@ function platformCard(p, displayMode, stateKey) {
       event.stopPropagation();
       independentExpanded = !independentExpanded;
       setPlatformExpanded(stateKey, independentExpanded);
-      renderIndependentRows();
+      renderRows();
       refitLayout();
     });
     var reduceMotion = window.matchMedia &&
@@ -1831,7 +1923,7 @@ function platformCard(p, displayMode, stateKey) {
   } else if (periodicCollapses) {
     var expanded = initiallyExpanded;
     // animate:切换按钮触发的重画给新行加入场动画,默认/展开收起的渲染不加
-    var renderPeriodicRows = function (animate) {
+    renderRows = function (animate) {
       closeKeyPopovers();
       card.classList.toggle("is-expanded", expanded);
       if (pager) pager.hidden = expanded;
@@ -1856,22 +1948,29 @@ function platformCard(p, displayMode, stateKey) {
       event.stopPropagation();
       expanded = !expanded;
       setPlatformExpanded(stateKey, expanded);
-      renderPeriodicRows();
+      renderRows();
       refitLayout();
     });
-    if (pager) bindPager(function () { return expanded; }, renderPeriodicRows);
-    renderPeriodicRows();
+    if (pager) bindPager(function () { return expanded; }, renderRows);
   } else {
-    appendEntries(body, entries, undefined, barLayout);
+    renderRows = function () {
+      body.textContent = "";
+      appendEntries(body, entries, undefined, barLayout);
+    };
   }
+  renderRows();
+  card.addEventListener("usage-mode-change", function () {
+    syncUsageHeader(table);
+    renderRows();
+  });
   card.appendChild(frag);
   return card;
 }
 
-function renderPlatformsAtMode(platforms, mode) {
+function renderPlatformsAtMode(platforms, mode, density = mode) {
   entryRotationTimers.forEach(function (timer) { clearInterval(timer); });
   entryRotationTimers = [];
-  document.documentElement.dataset.density = mode === "bars" ? "ultra" : mode;
+  document.documentElement.dataset.density = mode === "bars" ? "ultra" : density;
   platformsEl.textContent = "";
   var identityCounts = Object.create(null);
   platforms.forEach(function (p) {
@@ -1885,6 +1984,15 @@ function renderPlatformsAtMode(platforms, mode) {
   });
 }
 
+function fitPlatformRows(tight) {
+  platformsEl.classList.toggle("tight-rows", tight);
+  platformsEl.classList.remove("share-rows");
+  if (pageFitsViewport()) return true;
+  if (!platformsEl.querySelector(".single-column")) return false;
+  platformsEl.classList.add("share-rows");
+  return pageFitsViewport();
+}
+
 function pageFitsViewport() {
   return document.documentElement.scrollHeight <= Math.ceil(window.innerHeight) + 2;
 }
@@ -1895,13 +2003,15 @@ function refitLayout() {
   if (lastPlatformData && lastPlatformData.length) renderPlatforms(lastPlatformData);
 }
 
-// 从信息最多的模式开始试排；终极压缩仍放不下时保留自然滚动。
+// mode 决定显示哪些条目，density 控制列宽和间距。先用 ultra 布局试排 compact
+// 的明细，再减少条目。仅显示进度条仍放不下时保留自然滚动。
 function renderPlatforms(platforms) {
   lastPlatformData = platforms;
-  var modes = ["normal", "compact", "ultra", "bars"];
-  for (var i = 0; i < modes.length; i++) {
-    renderPlatformsAtMode(platforms, modes[i]);
-    if (pageFitsViewport()) return;
+  var layouts = [["normal"], ["compact"], ["compact", "ultra"], ["ultra"], ["bars"]];
+  for (var [mode, density = mode] of layouts) {
+    renderPlatformsAtMode(platforms, mode, density);
+    if (fitPlatformRows(false)) return;
+    if (density === "ultra" && fitPlatformRows(true)) return;
   }
 }
 

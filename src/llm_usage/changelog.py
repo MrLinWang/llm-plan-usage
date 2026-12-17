@@ -18,6 +18,52 @@ from typing import Any
 # Newest version first.
 CHANGELOG: list[dict[str, Any]] = [
     {
+        "version": "0.3.0",
+        "date": "2026-12-17",
+        "entries": [
+            {
+                "kind": "feature",
+                "text": "仪表盘可切换「已用」和「剩余」，浏览器会记住选择",
+                "text_en": "Switch between Used and Remaining on the dashboard. "
+                           "Your browser remembers your choice.",
+            },
+            {
+                "kind": "feature",
+                "text": "管理员可调整服务端刷新间隔，普通用户可单独设置网页刷新间隔",
+                "text_en": "Admins can set the server refresh interval. "
+                           "Other users can set their own browser refresh interval.",
+            },
+            {
+                "kind": "fix",
+                "text": "服务端在后台刷新用量，并行获取 Sub2API 各账号数据，减少等待",
+                "text_en": "The server refreshes usage in the background and fetches "
+                           "Sub2API accounts in parallel to reduce delays.",
+            },
+            {
+                "kind": "fix",
+                "text": "卡片自动填补空位，空间充足时保留用量和倒计时，进度条粗细统一",
+                "text_en": "Cards fill gaps and keep usage values and countdowns visible "
+                           "when space allows. All progress bars now have the same height.",
+            },
+            {
+                "kind": "feature",
+                "text": "新增 DevPass 用量监控，支持查看 Command Code 云端分钟数",
+                "text_en": "Track DevPass usage and Command Code cloud minutes.",
+            },
+            {
+                "kind": "feature",
+                "text": "网页和命令行支持简体中文与英文切换",
+                "text_en": "The dashboard and CLI now support English and Simplified Chinese.",
+            },
+            {
+                "kind": "feature",
+                "text": "管理员可导出 config.toml，「关于」面板可查看构建对应的 Git 提交号",
+                "text_en": "Admins can export config.toml. The About panel shows the "
+                           "build’s Git commit when available.",
+            },
+        ],
+    },
+    {
         "version": "0.2.0",
         "date": "2026-10-22",
         "entries": [

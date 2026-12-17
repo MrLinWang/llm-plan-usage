@@ -118,14 +118,16 @@ def test_config_template_is_localized(tmp_path: Path) -> None:
         i18n.reset_locale(token)
 
 
-def test_changelog_english_uses_text_en() -> None:
-    from llm_usage.changelog import changelog
+@pytest.mark.parametrize(("locale", "field"), [("en", "text_en"), ("zh-CN", "text")])
+def test_changelog_uses_localized_release_notes(locale: str, field: str) -> None:
+    from llm_usage.changelog import CHANGELOG, changelog
 
-    token = i18n.set_locale("en")
+    token = i18n.set_locale(locale)
     try:
-        first = changelog()[0]["entries"][0]
-        assert first["text_en"] in first["text"] or first["text"] == first["text_en"]
-        assert first["text"] != "仪表盘 ⋯ 菜单新增「关于」，显示当前版本号"
+        for release, source in zip(changelog(), CHANGELOG, strict=True):
+            for entry, original in zip(release["entries"], source["entries"], strict=True):
+                assert entry["text"] == original[field]
+                assert entry["text"].strip()
     finally:
         i18n.reset_locale(token)
 

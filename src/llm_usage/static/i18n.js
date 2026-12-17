@@ -37,6 +37,9 @@
     var s = raw.trim();
     var exact = (I.source || {})[s] || (I.messages || {})[s];
     if (exact) return lead + exact + tail;
+    if (/^(已用|剩余) /.test(s) && /[；，]/.test(s)) {
+      return lead + s.split(/[；，]/).map(function (part) { return tr(part); }).join(", ") + tail;
+    }
     var rules = [
       [/^认证失败\((\d+)\)$/, "Authentication failed ($1)"],
       [/^请求失败\(HTTP (\d+)\)$/, "Request failed (HTTP $1)"],

@@ -347,9 +347,10 @@ class TestChangelog:
             assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", release["date"]), release["date"]
             assert release["entries"], f"{release['version']} 无变更条目"
             for entry in release["entries"]:
-                assert set(entry) == {"kind", "text"}
+                assert set(entry) == {"kind", "text", "text_en"}
                 assert entry["kind"] in RELEASE_KINDS, entry["kind"]
                 assert entry["text"].strip(), entry["text"]
+                assert entry["text_en"].strip(), entry["text_en"]
             versions.append(release["version"])
 
         assert len(versions) == len(set(versions)), "版本号不得重复"
